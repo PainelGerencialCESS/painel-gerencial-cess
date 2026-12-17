@@ -3527,24 +3527,29 @@ async function refreshUserImpl(profileOnly=false){
 }
 // Etapa 4.1: sincronização independente da autenticação.
 let cessLiveChannel=null,cessLiveUser=null,cessLiveTimer=null,cessLivePending=false;
-function cessQueueLiveRefresh(){
+const cessFullReasons=new Set();let cessFullRunning=false;
+function cessQueueLiveRefresh(reason){
  if(!authUser||!cessAuthorized)return;
+ if(reason)cessFullReasons.add(reason);
  cessLivePending=true;
- if(cessLiveTimer!==null)return;
+ if(cessLiveTimer!==null||cessFullRunning)return;
  cessLiveTimer=setTimeout(async()=>{
   cessLiveTimer=null;
   if(!authUser||!cessAuthorized){cessLivePending=false;return;}
   if(document.hidden)return;
-  if(writing||loading){cessQueueLiveRefresh();return;}
+  if(writing||loading||cessScopedBusy){cessQueueLiveRefresh();return;}
   if(!cessLivePending)return;
   cessLivePending=false;
-  await load();
- },1500);
+  const reasons=[...cessFullReasons];cessFullReasons.clear();
+  console.info("[CESS 5.2] Carga geral:",reasons.join(" | ")||"pendente");
+  cessFullRunning=true;
+  try{await load();}finally{cessFullRunning=false;if(cessLivePending)cessQueueLiveRefresh();}
+ },3000);
 }
 // Etapa 5: atualizar valores e consolidação apenas dos equipamentos afetados.
 const cessLiveLicIds=new Set();let cessLiveLicTimer=null,cessScopedBusy=false;
 function cessQueueLicScoped(id){
- if(id==null){cessQueueLiveRefresh();return;}
+ if(id==null){cessQueueLiveRefresh("evento sem identificador");return;}
  cessLiveLicIds.add(String(id));
  if(cessLiveLicTimer!==null||cessScopedBusy)return;
  cessLiveLicTimer=setTimeout(cessFlushLicScoped,1500);
@@ -3559,12 +3564,12 @@ async function cessFlushLicScoped(){
  try{
   for(const id of ids){
    const parent=[...(window.CESS_REVIEW||new Map()).values()].find(r=>String(r.id)===id);
-   if(!parent){console.info('[CESS 5.1] Fallback: registro novo ou ausente');cessQueueLiveRefresh();continue;}
+   if(!parent){console.info('[CESS 5.2] Fallback: registro novo ou ausente');cessQueueLiveRefresh('registro novo ou ausente');continue;}
    const {data:current,error}=await supabase.from('registros_cess').select('*').eq('id',id).maybeSingle();
    if(error)throw error;
-   if(!current||current.grupo!==parent.grupo||current.registro_id!==parent.registro_id||current.excluido!==parent.excluido||!['GERAL','RDI'].includes(current.grupo)){console.info('[CESS 5.1] Fallback: alteração estrutural');cessQueueLiveRefresh();continue;}
+   if(!current||current.grupo!==parent.grupo||current.registro_id!==parent.registro_id||current.excluido!==parent.excluido||!['GERAL','RDI'].includes(current.grupo)){console.info('[CESS 5.2] Fallback: alteração estrutural');cessQueueLiveRefresh('alteração estrutural');continue;}
    const key=String(parent.registro_id),idx=data.findIndex(z=>String(z.id)===key);
-   if(idx<0){cessQueueLiveRefresh();continue;}
+   if(idx<0){cessQueueLiveRefresh("registro fora da lista");continue;}
    const before=JSON.stringify(data[idx]);
    const decoded=normalize(decode(current));
    const selected=await cessLoadSelectedValues([current]);
@@ -3573,42 +3578,42 @@ async function cessFlushLicScoped(){
    if(authUser?.id!==uid||!cessAuthorized)return;
    if(writing||loading||cessIntegratedFlight||window.CESS_REVIEW?.get(key)!==parent||JSON.stringify(data[idx])!==before){cessQueueLicScoped(id);continue;}
    // Preserve local changes: only replace a row matching its previous decoded state.
-   if(before!==JSON.stringify(normalize(decode(parent)))&&before!==JSON.stringify(decoded)){console.info('[CESS 5.1] Atualização adiada: registro local divergente');continue;}
+   if(before!==JSON.stringify(normalize(decode(parent)))&&before!==JSON.stringify(decoded)){console.info('[CESS 5.2] Atualização adiada: registro local divergente');continue;}
    data[idx]=decoded;window.CESS_REVIEW.set(key,current);cessOriginalRows.set(key,encodeSnapshot(current));
    window.CESS_SELECTED_VALUES.delete(id);if(selected.has(id))window.CESS_SELECTED_VALUES.set(id,selected.get(id));
    if(window.CESS_INTEGRATED){window.CESS_INTEGRATED.delete(current.grupo+'|'+key);for(const r of integrated||[])window.CESS_INTEGRATED.set(r.grupo+'|'+String(r.registro_id),r);}
-   console.info('[CESS 5.1] Atualização individual:',id);
+   console.info('[CESS 5.2] Atualização individual:',id);
   }
   if(authUser?.id===uid&&!writing&&!loading){render();renderSpecial();}
- }catch(e){console.warn('[CESS 5.1] Atualização pontual indisponível:',e.message);cessQueueLiveRefresh();}
+ }catch(e){console.warn('[CESS 5.2] Atualização pontual indisponível:',e.message);cessQueueLiveRefresh("falha na atualização individual");}
  finally{cessScopedBusy=false;if(cessLiveLicIds.size&&cessLiveLicTimer===null)cessLiveLicTimer=setTimeout(cessFlushLicScoped,1500);}
 }
 function cessEnsureLive(){
  const uid=cessAuthorized?authUser?.id:null;
  if(uid===cessLiveUser&&cessLiveChannel)return;
  if(cessLiveChannel){for(const ch of cessLiveChannel)void supabase.removeChannel(ch);cessLiveChannel=null;}
- clearTimeout(cessLiveTimer);cessLiveTimer=null;cessLivePending=false;cessLiveUser=uid;clearTimeout(cessLiveLicTimer);cessLiveLicTimer=null;cessLiveLicIds.clear();
+ clearTimeout(cessLiveTimer);cessLiveTimer=null;cessLivePending=false;cessFullReasons.clear();cessLiveUser=uid;clearTimeout(cessLiveLicTimer);cessLiveLicTimer=null;cessLiveLicIds.clear();
  if(!uid)return;
  const channels=[];cessLiveChannel=channels;
  for(const table of ['registros_cess','cess_licitacoes']){
-  const ch=supabase.channel('cess-stage51-'+table);channels.push(ch);
+  const ch=supabase.channel('cess-stage52-'+table);channels.push(ch);
   let subscribedOnce=false;
   ch.on('postgres_changes',{event:'*',schema:'public',table},payload=>{
    if(cessLiveChannel!==channels||cessLiveUser!==uid||!cessAuthorized)return;
    if(table==='cess_licitacoes')cessQueueLicScoped(payload.new?.registro_id??payload.old?.registro_id);else cessQueueLicScoped(payload.new?.id??payload.old?.id);
    if(table==='cess_licitacoes')window.dispatchEvent(new CustomEvent('cess-live-lic',{detail:{registro_id:payload.new?.registro_id??payload.old?.registro_id}}));
   }).subscribe((status,error)=>{
-   console.info('[CESS 5.1] Realtime '+table+':',status);
+   console.info('[CESS 5.2] Realtime '+table+':',status);
    if(error)console.warn('[CESS 5] Canal indisponível '+table+':',error.message);
    if(cessLiveChannel===channels&&status==='SUBSCRIBED'){
-    if(subscribedOnce){cessQueueLiveRefresh();if(table==='cess_licitacoes')window.dispatchEvent(new CustomEvent('cess-live-lic'));}
+    if(subscribedOnce){cessQueueLiveRefresh("reconexão: "+table);if(table==='cess_licitacoes')window.dispatchEvent(new CustomEvent('cess-live-lic'));}
     subscribedOnce=true;
    }
   });
  }
 }
 // Fallback para tabelas não publicadas no Realtime ou conexão interrompida.
-setInterval(()=>{if(!document.hidden&&cessAuthorized&&authUser){cessQueueLiveRefresh();window.dispatchEvent(new CustomEvent('cess-live-lic'));}},600000);
+setInterval(()=>{if(!document.hidden&&cessAuthorized&&authUser){cessQueueLiveRefresh("verificação periódica");window.dispatchEvent(new CustomEvent('cess-live-lic'));}},600000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cessLivePending)cessQueueLiveRefresh();});
 let cessLastAuthEventUser=null,cessLastAuthEventAt=0;
 supabase.auth.onAuthStateChange((event,session)=>{
