@@ -3504,8 +3504,9 @@ el('password-recovery-form').onsubmit=async e=>{e.preventDefault();const passwor
 login.onclick=async()=>{let email=el('email-sesab').value.trim().toLowerCase(),password=el('password-sesab').value;if(!email||!password){alert('Informe seu e-mail e a senha cadastrada no Supabase.');return}setStatus('Autenticando…');const {error}=await supabase.auth.signInWithPassword({email,password});if(error){setStatus('Falha na autenticação');alert('Não foi possível entrar: '+error.message)}el('password-sesab').value='';};
 logout.onclick=async()=>{const {error}=await supabase.auth.signOut();if(error)alert(error.message)};
 let cessAuthorized=false,cessProfileError=false,cessAuthFlight=null,cessAuthAgain=false;
-function refreshUser(){if(cessAuthFlight){cessAuthAgain=true;return cessAuthFlight;}const task=refreshUserImpl().catch(e=>{cessProfileError=true;cessAuthorized=false;editor=false;admin=false;applyAccess();setStatus("Falha de comunicação com Supabase. Tente novamente em instantes.");console.warn(e);}).finally(()=>{cessAuthFlight=null;if(cessAuthAgain){cessAuthAgain=false;setTimeout(refreshUser,1000);}});cessAuthFlight=task;return task;}
-async function refreshUserImpl(){
+function refreshUser(profileOnly=false){if(cessAuthFlight){cessAuthAgain=true;return cessAuthFlight;}const task=refreshUserImpl(profileOnly===true).catch(e=>{cessProfileError=true;cessAuthorized=false;editor=false;admin=false;applyAccess();setStatus("Falha de comunicação com Supabase. Tente novamente em instantes.");console.warn(e);}).finally(()=>{cessAuthFlight=null;if(cessAuthAgain){cessAuthAgain=false;setTimeout(refreshUser,1000);}});cessAuthFlight=task;return task;}
+async function refreshUserImpl(profileOnly=false){
+ const previousUser=authUser?.id,previousAuthorized=cessAuthorized,previousEditor=editor,previousAdmin=admin,previousModules=[...cessEditorModules].sort().join("|");
  cessProfileError=false;
  cessAuthorized=false;
  const {data:session,error:sessionError}=await supabase.auth.getUser();
@@ -3522,7 +3523,7 @@ async function refreshUserImpl(){
  }
  window.CESS_RDI_ACTIONS_VISIBLE=Boolean(cessAuthorized&&window.CESS_RDI_CLOUD?.canEdit());
  document.dispatchEvent(new Event("cess-rdi-actions-permission"));
- applyAccess();if(cessAuthorized){await load();await window.CESSPlanning?.refresh?.();}
+ applyAccess();if(cessAuthorized){const sameAccess=previousAuthorized&&previousUser===authUser?.id&&previousEditor===editor&&previousAdmin===admin&&previousModules===[...cessEditorModules].sort().join("|");if(!(profileOnly&&sameAccess&&ready)){await load();await window.CESSPlanning?.refresh?.();}}
 }
 let cessLastAuthEventUser=null,cessLastAuthEventAt=0;
 supabase.auth.onAuthStateChange((event,session)=>{
@@ -3539,7 +3540,7 @@ supabase.auth.onAuthStateChange((event,session)=>{
  const uid=session?.user?.id||null;
  if(event==='SIGNED_IN'&&uid&&uid===cessLastAuthEventUser&&Date.now()-cessLastAuthEventAt<120000)return;
  cessLastAuthEventUser=uid;cessLastAuthEventAt=Date.now();
- setTimeout(refreshUser,0);
+ setTimeout(()=>refreshUser(event==='SIGNED_IN'&&!!uid),0);
 });
 // Fallback para casos em que INITIAL_SESSION chega depois de o SDK tratar o código.
 // Nunca exibir a troca de senha sem uma sessão autenticada pelo Supabase.
@@ -4587,7 +4588,9 @@ window.addEventListener('load',()=>{
  const unit=units[active];if(!unit)return;
  window.CESS_DETAIL_DB?.saveUnit(unit).catch(e=>alert('Não foi possível sincronizar com o Supabase. A cópia local foi mantida. '+e.message));
  }
- async function loadCloud(){
+ let detailUiFlight=null;
+ function loadCloud(){if(detailUiFlight)return detailUiFlight;const task=loadCloudImpl().finally(()=>{if(detailUiFlight===task)detailUiFlight=null;});detailUiFlight=task;return task;}
+ async function loadCloudImpl(){
   const api=window.CESS_DETAIL_DB;if(!api)return;
   try{const cloud=await api.list();
    if(cloud.length){const names=new Set(cloud.map(u=>u.nome));units=[...cloud,...units.filter(u=>!names.has(u.nome))];active=Math.min(active,units.length-1);refreshUnits();options();render()}
@@ -4646,8 +4649,9 @@ async function migrate(units){await refreshAuth();if(!admin)throw Error('Somente
 }
 window.CESS_DETAIL_DB={list,saveUnit,migrate,canEdit:()=>canEdit,isAdmin:()=>admin};
 await refreshAuth();
-let detailAuthKey=null,detailAuthAt=0;db.auth.onAuthStateChange((event,session)=>{const k=session?.user?.id||null;if(event==="SIGNED_IN"&&k&&k===detailAuthKey&&Date.now()-detailAuthAt<120000)return;detailAuthKey=k;detailAuthAt=Date.now();setTimeout(async()=>{await refreshAuth();window.CESS_DETAIL_UI?.refresh?.()},0)});
-let channel=db.channel('cess-detalhamento-unidades').on('postgres_changes',{event:'*',schema:'public',table:'detalhamento_unidades_cess'},()=>{window.CESS_DETAIL_UI?.refresh?.()}).subscribe();
+let detailAuthKey=null,detailAuthAt=0;db.auth.onAuthStateChange((event,session)=>{const k=session?.user?.id||null;if(event==="SIGNED_IN"&&k&&k===detailAuthKey&&Date.now()-detailAuthAt<120000)return;detailAuthKey=k;detailAuthAt=Date.now();setTimeout(()=>{window.CESS_DETAIL_UI?.refresh?.()},0)});
+let detailRealtimeTimer=null;
+let channel=db.channel('cess-detalhamento-unidades').on('postgres_changes',{event:'*',schema:'public',table:'detalhamento_unidades_cess'},()=>{clearTimeout(detailRealtimeTimer);detailRealtimeTimer=setTimeout(async()=>{await window.CESS_DETAIL_UI?.refresh?.();},1000);}).subscribe();
 window.CESS_DETAIL_UI?.refresh?.();
 </script><script id="cess-corrective-script" type="module">
 import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
