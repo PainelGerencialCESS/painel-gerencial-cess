@@ -3523,8 +3523,39 @@ async function refreshUserImpl(profileOnly=false){
  }
  window.CESS_RDI_ACTIONS_VISIBLE=Boolean(cessAuthorized&&window.CESS_RDI_CLOUD?.canEdit());
  document.dispatchEvent(new Event("cess-rdi-actions-permission"));
- applyAccess();if(cessAuthorized){const sameAccess=previousAuthorized&&previousUser===authUser?.id&&previousEditor===editor&&previousAdmin===admin&&previousModules===[...cessEditorModules].sort().join("|");if(!(profileOnly&&sameAccess&&ready)){await load();await window.CESSPlanning?.refresh?.();}}
+ applyAccess();cessEnsureLive();if(cessAuthorized){const sameAccess=previousAuthorized&&previousUser===authUser?.id&&previousEditor===editor&&previousAdmin===admin&&previousModules===[...cessEditorModules].sort().join("|");if(!(profileOnly&&sameAccess&&ready)){await load();await window.CESSPlanning?.refresh?.();}}
 }
+// Etapa 4.1: sincronização independente da autenticação.
+let cessLiveChannel=null,cessLiveUser=null,cessLiveTimer=null,cessLivePending=false;
+function cessQueueLiveRefresh(){
+ if(!authUser||!cessAuthorized)return;
+ cessLivePending=true;
+ if(cessLiveTimer!==null)return;
+ cessLiveTimer=setTimeout(async()=>{
+  cessLiveTimer=null;
+  if(!authUser||!cessAuthorized){cessLivePending=false;return;}
+  if(document.hidden)return;
+  if(writing||loading){cessQueueLiveRefresh();return;}
+  if(!cessLivePending)return;
+  cessLivePending=false;
+  await load();
+ },1500);
+}
+function cessEnsureLive(){
+ const uid=cessAuthorized?authUser?.id:null;
+ if(uid===cessLiveUser&&cessLiveChannel)return;
+ if(cessLiveChannel){void supabase.removeChannel(cessLiveChannel);cessLiveChannel=null;}
+ clearTimeout(cessLiveTimer);cessLiveTimer=null;cessLivePending=false;cessLiveUser=uid;
+ if(!uid)return;
+ const ch=supabase.channel('cess-stage41-main');
+ for(const table of ['registros_cess','cess_licitacoes','cess_saques','cess_entregas','cess_reprogramacoes'])ch.on('postgres_changes',{event:'*',schema:'public',table},()=>{if(cessLiveUser===uid)cessQueueLiveRefresh();});
+ cessLiveChannel=ch;
+ let subscribedOnce=false;
+ ch.subscribe(status=>{if(cessLiveChannel===ch&&status==='SUBSCRIBED'){if(subscribedOnce)cessQueueLiveRefresh();subscribedOnce=true;}});
+}
+// Fallback para tabelas não publicadas no Realtime ou conexão interrompida.
+setInterval(()=>{if(!document.hidden&&cessAuthorized&&authUser)cessQueueLiveRefresh();},180000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cessLivePending)cessQueueLiveRefresh();});
 let cessLastAuthEventUser=null,cessLastAuthEventAt=0;
 supabase.auth.onAuthStateChange((event,session)=>{
  if(event==='SIGNED_OUT'||!session?.user){window.CESS_RDI_ACTIONS_VISIBLE=false;document.dispatchEvent(new Event('cess-rdi-actions-permission'));}
@@ -4649,7 +4680,7 @@ async function migrate(units){await refreshAuth();if(!admin)throw Error('Somente
 }
 window.CESS_DETAIL_DB={list,saveUnit,migrate,canEdit:()=>canEdit,isAdmin:()=>admin};
 await refreshAuth();
-let detailAuthKey=null,detailAuthAt=0;db.auth.onAuthStateChange((event,session)=>{const k=session?.user?.id||null;if(event==="SIGNED_IN"&&k&&k===detailAuthKey&&Date.now()-detailAuthAt<120000)return;detailAuthKey=k;detailAuthAt=Date.now();setTimeout(()=>{window.CESS_DETAIL_UI?.refresh?.()},0)});
+let detailAuthKey=null,detailAuthAt=0;db.auth.onAuthStateChange((event,session)=>{const k=session?.user?.id||null;if(event==="SIGNED_IN"&&k&&k===detailAuthKey&&Date.now()-detailAuthAt<120000)return;detailAuthKey=k;detailAuthAt=Date.now();setTimeout(async()=>{await refreshAuth();window.CESS_DETAIL_UI?.refresh?.()},0)});
 let detailRealtimeTimer=null;
 let channel=db.channel('cess-detalhamento-unidades').on('postgres_changes',{event:'*',schema:'public',table:'detalhamento_unidades_cess'},()=>{clearTimeout(detailRealtimeTimer);detailRealtimeTimer=setTimeout(async()=>{await window.CESS_DETAIL_UI?.refresh?.();},1000);}).subscribe();
 window.CESS_DETAIL_UI?.refresh?.();
