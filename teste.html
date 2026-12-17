@@ -3541,23 +3541,55 @@ function cessQueueLiveRefresh(){
   await load();
  },1500);
 }
+// Etapa 5: atualizar valores e consolidação apenas dos equipamentos afetados.
+const cessLiveLicIds=new Set();let cessLiveLicTimer=null;
+function cessQueueLicScoped(id){
+ if(id==null){cessQueueLiveRefresh();return;}
+ cessLiveLicIds.add(String(id));
+ if(cessLiveLicTimer!==null)return;
+ cessLiveLicTimer=setTimeout(cessFlushLicScoped,1500);
+}
+async function cessFlushLicScoped(){
+ cessLiveLicTimer=null;
+ if(!authUser||!cessAuthorized){cessLiveLicIds.clear();return;}
+ if(document.hidden||writing||loading||!ready){cessLiveLicTimer=setTimeout(cessFlushLicScoped,3000);return;}
+ const uid=authUser.id,ids=[...cessLiveLicIds];cessLiveLicIds.clear();
+ if(!ids.length)return;
+ try{
+  for(const id of ids){
+   const parent=[...(window.CESS_REVIEW||new Map()).values()].find(r=>String(r.id)===id);
+   if(!parent){cessQueueLiveRefresh();continue;}
+   const {data:current,error}=await supabase.from('registros_cess').select('*').eq('id',id).maybeSingle();
+   if(error)throw error;
+   if(!current||JSON.stringify(current)!==JSON.stringify(parent)){cessQueueLiveRefresh();continue;}
+   const selected=await cessLoadSelectedValues([current]);
+   const {data:integrated,error:ie}=await supabase.from('cess_painel_integrado').select('registro_id,grupo,saque_consolidado,saldo_saques_correspondentes,processos_consolidados,situacoes_consolidadas').eq('registro_id',current.registro_id).eq('grupo',current.grupo);
+   if(ie)throw ie;
+   if(authUser?.id!==uid||!cessAuthorized)return;
+   if(writing||loading||window.CESS_REVIEW?.get(String(parent.registro_id))!==parent){cessQueueLiveRefresh();continue;}
+   window.CESS_SELECTED_VALUES.delete(id);if(selected.has(id))window.CESS_SELECTED_VALUES.set(id,selected.get(id));
+   if(window.CESS_INTEGRATED){window.CESS_INTEGRATED.delete(current.grupo+'|'+String(current.registro_id));for(const r of integrated||[])window.CESS_INTEGRATED.set(r.grupo+'|'+String(r.registro_id),r);}
+  }
+  if(authUser?.id===uid&&!writing&&!loading){render();renderSpecial();}
+ }catch(e){console.warn('[CESS 5] Atualização pontual indisponível:',e.message);cessQueueLiveRefresh();}
+}
 function cessEnsureLive(){
  const uid=cessAuthorized?authUser?.id:null;
  if(uid===cessLiveUser&&cessLiveChannel)return;
  if(cessLiveChannel){for(const ch of cessLiveChannel)void supabase.removeChannel(ch);cessLiveChannel=null;}
- clearTimeout(cessLiveTimer);cessLiveTimer=null;cessLivePending=false;cessLiveUser=uid;
+ clearTimeout(cessLiveTimer);cessLiveTimer=null;cessLivePending=false;cessLiveUser=uid;clearTimeout(cessLiveLicTimer);cessLiveLicTimer=null;cessLiveLicIds.clear();
  if(!uid)return;
  const channels=[];cessLiveChannel=channels;
  for(const table of ['registros_cess','cess_licitacoes']){
-  const ch=supabase.channel('cess-stage43-'+table);channels.push(ch);
+  const ch=supabase.channel('cess-stage5-'+table);channels.push(ch);
   let subscribedOnce=false;
   ch.on('postgres_changes',{event:'*',schema:'public',table},payload=>{
    if(cessLiveChannel!==channels||cessLiveUser!==uid||!cessAuthorized)return;
-   cessQueueLiveRefresh();
+   if(table==='cess_licitacoes')cessQueueLicScoped(payload.new?.registro_id??payload.old?.registro_id);else cessQueueLiveRefresh();
    if(table==='cess_licitacoes')window.dispatchEvent(new CustomEvent('cess-live-lic',{detail:{registro_id:payload.new?.registro_id??payload.old?.registro_id}}));
   }).subscribe((status,error)=>{
-   console.info('[CESS 4.3] Realtime '+table+':',status);
-   if(error)console.warn('[CESS 4.3] Canal indisponível '+table+':',error.message);
+   console.info('[CESS 5] Realtime '+table+':',status);
+   if(error)console.warn('[CESS 5] Canal indisponível '+table+':',error.message);
    if(cessLiveChannel===channels&&status==='SUBSCRIBED'){
     if(subscribedOnce){cessQueueLiveRefresh();if(table==='cess_licitacoes')window.dispatchEvent(new CustomEvent('cess-live-lic'));}
     subscribedOnce=true;
@@ -3566,7 +3598,7 @@ function cessEnsureLive(){
  }
 }
 // Fallback para tabelas não publicadas no Realtime ou conexão interrompida.
-setInterval(()=>{if(!document.hidden&&cessAuthorized&&authUser){cessQueueLiveRefresh();window.dispatchEvent(new CustomEvent('cess-live-lic'));}},180000);
+setInterval(()=>{if(!document.hidden&&cessAuthorized&&authUser){cessQueueLiveRefresh();window.dispatchEvent(new CustomEvent('cess-live-lic'));}},600000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cessLivePending)cessQueueLiveRefresh();});
 let cessLastAuthEventUser=null,cessLastAuthEventAt=0;
 supabase.auth.onAuthStateChange((event,session)=>{
